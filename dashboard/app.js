@@ -9,7 +9,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null };
+  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, catsExpanded: false };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -337,11 +337,100 @@
     }
   }
 
+  // Where the board's implied value sits, by category: the same rows the table
+  // shows, added up per category, so a reader sees at a glance which kinds of
+  // protocol the model prices highest. Everything is computed from DATA.rows at
+  // render time; nothing here names a category or a protocol in advance, and the
+  // first row met for a category is its top-ranked one, because DATA.rows is
+  // already ranked strongest first.
+  function categoryTotals() {
+    var byCat = {};
+    var total = 0;
+    DATA.rows.forEach(function (r) {
+      var c = r.category || 'Other';
+      var entry = byCat[c];
+      if (!entry) entry = byCat[c] = { category: c, count: 0, total: 0, top: null };
+      entry.count += 1;
+      entry.total += r.implied_value_usd;
+      total += r.implied_value_usd;
+      if (!entry.top || r.rank < entry.top.rank) entry.top = r;
+    });
+    var list = Object.keys(byCat).map(function (k) { return byCat[k]; });
+    list.sort(function (a, b) { return b.total - a.total || (a.category < b.category ? -1 : 1); });
+    return { list: list, total: total };
+  }
+
+  // The category summary: one row per category with its protocol count, its total
+  // implied value, its share of the board's total as a bar, and its top-ranked
+  // protocol. Selecting a row filters the board to that category; selecting the
+  // row that is already active clears the filter again. The row is a real button,
+  // so it works from the keyboard as well as the mouse, and the active category
+  // is marked both visually and with aria-pressed. Only the six largest
+  // categories show at first, so the board itself stays in view below the
+  // summary; a toggle reveals the rest without hiding the board behind a wall
+  // of rows. The toggle's state lives in `state`, so it survives the re-render
+  // that filtering the board causes, but it is not written to the hash: it is
+  // a reading preference, not a view of the board.
+  var CATS_SHOWN = 6;
+  function categorySummary() {
+    var agg = categoryTotals();
+    if (agg.list.length === 0) return null;
+    var shown = state.catsExpanded ? agg.list : agg.list.slice(0, CATS_SHOWN);
+    var rows = shown.map(function (c) {
+      var share = agg.total > 0 ? (c.total / agg.total) * 100 : 0;
+      var active = state.category === c.category;
+      return el('button', {
+        type: 'button',
+        'class': 'cat-row' + (active ? ' active' : ''),
+        'aria-pressed': active ? 'true' : 'false',
+        'aria-label': c.category + ': ' + c.count + (c.count === 1 ? ' protocol, ' : ' protocols, ') + fmtUsd(c.total) + ' of implied value. Select to filter the board.',
+        onclick: function () {
+          state.category = active ? 'all' : c.category;
+          writeHash();
+          render();
+        }
+      },
+        el('span', { class: 'cat-name', text: c.category }),
+        el('span', { class: 'cat-count num', text: String(c.count) + (c.count === 1 ? ' protocol' : ' protocols') }),
+        el('span', { class: 'cat-share' },
+          el('span', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(2, Math.round(share)) + '%' })),
+          el('span', { class: 'num', text: share.toFixed(1) + '%' })
+        ),
+        el('span', { class: 'cat-total num', text: fmtUsd(c.total) }),
+        el('span', { class: 'cat-top' },
+          el('span', { class: 'sub', text: 'Top:' }),
+          el('b', { text: c.top.name }),
+          el('span', { class: 'num', text: fmtUsd(c.top.implied_value_usd) })
+        )
+      );
+    });
+    var section = el('section', { class: 'panel cats', 'aria-label': 'Implied value by category' },
+      el('div', { class: 'cats-head' },
+        el('h2', { text: 'Where the value sits' }),
+        el('p', { class: 'sub', text: 'Implied value added up by category, from the same rows as the board below. Select a category to filter the board to it; select it again to clear the filter.' })
+      ),
+      el('div', { class: 'cat-list' }, rows)
+    );
+    if (agg.list.length > CATS_SHOWN) {
+      section.appendChild(el('button', {
+        type: 'button',
+        'class': 'cats-toggle',
+        'aria-expanded': state.catsExpanded ? 'true' : 'false',
+        onclick: function () { state.catsExpanded = !state.catsExpanded; render(); }
+      }, state.catsExpanded ? 'Show fewer categories' : 'Show all ' + agg.list.length + ' categories'));
+    }
+    return section;
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
     shell.appendChild(lede());
+    if (state.tab === 'pre-token') {
+      var cats = categorySummary();
+      if (cats) shell.appendChild(cats);
+    }
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
